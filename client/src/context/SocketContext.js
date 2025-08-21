@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import io from 'socket.io-client';
+import { useAuth } from './AuthContext';
 
 const SocketContext = createContext();
 
@@ -14,25 +15,30 @@ export const useSocket = () => {
 export const SocketProvider = ({ children }) => {
   const [socket, setSocket] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
+  const { token } = useAuth();
+  const socketRef = useRef(null);
 
   useEffect(() => {
-    // Get token from localStorage (we'll set this up later)
-    const token = localStorage.getItem('token');
-    
-    if (token) {
+    // Only create socket if we have token and don't already have a socket
+    if (token && !socketRef.current) {
+      console.log('Creating socket connection...');
+      
       const newSocket = io('http://localhost:5000', {
         auth: {
           token: token
-        }
+        },
+        reconnection: true,
+        reconnectionAttempts: 5,
+        reconnectionDelay: 1000,
       });
 
       newSocket.on('connect', () => {
-        console.log('Connected to server');
+        console.log('Socket connected');
         setIsConnected(true);
       });
 
       newSocket.on('disconnect', () => {
-        console.log('Disconnected from server');
+        console.log('Socket disconnected');
         setIsConnected(false);
       });
 
@@ -40,23 +46,37 @@ export const SocketProvider = ({ children }) => {
         console.error('Socket error:', error);
       });
 
+      socketRef.current = newSocket;
       setSocket(newSocket);
-
-      return () => {
-        newSocket.close();
-      };
+    } else if (!token && socketRef.current) {
+      // If no token, close any existing socket
+      console.log('Closing socket connection (no token)');
+      socketRef.current.close();
+      socketRef.current = null;
+      setSocket(null);
+      setIsConnected(false);
     }
-  }, []);
+
+    // Cleanup on unmount
+    return () => {
+      if (socketRef.current) {
+        console.log('Cleaning up socket connection');
+        socketRef.current.close();
+        socketRef.current = null;
+      }
+    };
+  }, [token]);
 
   const joinDocument = (documentId) => {
-    if (socket) {
-      socket.emit('join-document', documentId);
+    if (socketRef.current && isConnected) {
+      console.log('Joining document:', documentId);
+      socketRef.current.emit('join-document', documentId);
     }
   };
 
   const sendDocumentChange = (documentId, changes, content) => {
-    if (socket) {
-      socket.emit('document-change', {
+    if (socketRef.current && isConnected) {
+      socketRef.current.emit('document-change', {
         documentId,
         changes,
         content
@@ -65,8 +85,8 @@ export const SocketProvider = ({ children }) => {
   };
 
   const updateCursorPosition = (documentId, position, selection) => {
-    if (socket) {
-      socket.emit('cursor-position', {
+    if (socketRef.current && isConnected) {
+      socketRef.current.emit('cursor-position', {
         documentId,
         position,
         selection
@@ -75,7 +95,7 @@ export const SocketProvider = ({ children }) => {
   };
 
   const value = {
-    socket,
+    socket: socketRef.current,
     isConnected,
     joinDocument,
     sendDocumentChange,

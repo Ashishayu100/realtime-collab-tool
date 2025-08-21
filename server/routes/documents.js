@@ -4,24 +4,27 @@ const Document = require('../models/Document');
 const { protect } = require('../middleware/auth');
 
 // @route   GET /api/documents
-// @desc    Get all documents for user
+// @desc    Get all documents visible to the user (owner or collaborator)
 // @access  Private
 router.get('/', protect, async (req, res) => {
   try {
+    const userId = req.user._id;
+
     const documents = await Document.find({
       $or: [
-        { owner: req.user._id },
-        { 'collaborators.user': req.user._id }
+        { owner: userId },
+        { 'collaborators.user': userId }
       ]
     })
-    .populate('owner', 'username email')
-    .populate('collaborators.user', 'username email')
-    .sort('-lastModified');
+      .populate('owner', 'username email')
+      .populate('collaborators.user', 'username email')
+      .populate('lastModifiedBy', 'username')
+      .sort({ lastModified: -1 });
 
     res.json(documents);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error' });
+    console.error('Error fetching documents list:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
 
@@ -44,8 +47,8 @@ router.post('/', protect, async (req, res) => {
 
     res.status(201).json(document);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error' });
+    console.error('Error creating document:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
 
@@ -54,6 +57,11 @@ router.post('/', protect, async (req, res) => {
 // @access  Private
 router.get('/:id', protect, async (req, res) => {
   try {
+    console.log('=== Document Access Debug ===');
+    console.log('User ID from token:', req.user._id);
+    console.log('Document ID requested:', req.params.id);
+    console.log('User object:', req.user);
+
     const document = await Document.findById(req.params.id)
       .populate('owner', 'username email')
       .populate('collaborators.user', 'username email')
@@ -63,16 +71,23 @@ router.get('/:id', protect, async (req, res) => {
       return res.status(404).json({ message: 'Document not found' });
     }
 
+    console.log('Document owner ID:', document.owner._id || document.owner);
+    console.log('Document owner username:', document.owner.username);
+    console.log('Checking access...');
+
     // Check access
     const access = document.hasAccess(req.user._id);
+    console.log('Access result:', access);
+
     if (!access) {
+      console.log('Access denied for user:', req.user._id);
       return res.status(403).json({ message: 'Access denied' });
     }
 
     res.json({ document, access });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error' });
+    console.error('Error in document route:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
 
@@ -82,32 +97,45 @@ router.get('/:id', protect, async (req, res) => {
 router.put('/:id', protect, async (req, res) => {
   try {
     const { title, content } = req.body;
-    
+
+    console.log('Saving document:', req.params.id);
+    console.log('User:', req.user?.username || req.user?._id?.toString?.() || 'unknown');
+    console.log('Content length:', typeof content === 'string' ? content.length : (content ? JSON.stringify(content).length : 0));
+
     const document = await Document.findById(req.params.id);
-    
+
     if (!document) {
       return res.status(404).json({ message: 'Document not found' });
     }
 
     // Check access
     const access = document.hasAccess(req.user._id);
+    console.log('User access level:', access);
+
     if (access !== 'owner' && access !== 'editor') {
       return res.status(403).json({ message: 'No edit permission' });
     }
 
-    document.title = title || document.title;
-    document.content = content || document.content;
+    if (typeof title !== 'undefined') {
+      document.title = title || document.title;
+    }
+    if (typeof content !== 'undefined') {
+      document.content = content;
+    }
+
     document.lastModified = Date.now();
     document.lastModifiedBy = req.user._id;
-    document.version += 1;
+    document.version = (document.version || 0) + 1;
 
     await document.save();
+    console.log('Document saved successfully');
+
     await document.populate('owner', 'username email');
 
     res.json(document);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error' });
+    console.error('Error saving document:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
 
@@ -117,7 +145,7 @@ router.put('/:id', protect, async (req, res) => {
 router.delete('/:id', protect, async (req, res) => {
   try {
     const document = await Document.findById(req.params.id);
-    
+
     if (!document) {
       return res.status(404).json({ message: 'Document not found' });
     }
@@ -130,8 +158,8 @@ router.delete('/:id', protect, async (req, res) => {
     await document.deleteOne();
     res.json({ message: 'Document deleted' });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error' });
+    console.error('Error deleting document:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
 
@@ -141,9 +169,9 @@ router.delete('/:id', protect, async (req, res) => {
 router.post('/:id/collaborators', protect, async (req, res) => {
   try {
     const { email, permission } = req.body;
-    
+
     const document = await Document.findById(req.params.id);
-    
+
     if (!document) {
       return res.status(404).json({ message: 'Document not found' });
     }
@@ -156,7 +184,7 @@ router.post('/:id/collaborators', protect, async (req, res) => {
     // Find user by email
     const User = require('../models/User');
     const collaborator = await User.findOne({ email });
-    
+
     if (!collaborator) {
       return res.status(404).json({ message: 'User not found' });
     }
@@ -167,8 +195,8 @@ router.post('/:id/collaborators', protect, async (req, res) => {
 
     res.json(document);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: 'Server error' });
+    console.error('Error adding collaborator:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
 

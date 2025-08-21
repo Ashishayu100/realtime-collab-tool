@@ -1,36 +1,40 @@
+import React from 'react';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { AuthProvider } from './context/AuthContext';
+import { SocketProvider } from './context/SocketContext';
+import Login from './components/Login';
+import Register from './components/Register';
+import Dashboard from './components/Dashboard';
+import DocumentEditor from './components/DocumentEditor';
+import ProtectedRoute from './components/ProtectedRoute';
 import './App.css';
-import { useEffect, useState } from 'react';
-import axios from 'axios';
-import { SocketProvider, useSocket } from './context/SocketContext';
-
-function AppContent() {
-  const [serverMessage, setServerMessage] = useState('');
-  const { isConnected } = useSocket();
-
-  useEffect(() => {
-    axios.get('http://localhost:5000')
-      .then(response => {
-        setServerMessage(response.data.message);
-      })
-      .catch(error => {
-        console.error('Error connecting to server:', error);
-      });
-  }, []);
-
-  return (
-    <div className="App">
-      <h1>Real-Time Collaboration Tool</h1>
-      <p>Server status: {serverMessage || 'Connecting...'}</p>
-      <p>Socket status: {isConnected ? '🟢 Connected' : '🔴 Disconnected'}</p>
-    </div>
-  );
-}
 
 function App() {
   return (
-    <SocketProvider>
-      <AppContent />
-    </SocketProvider>
+    <Router>
+      <AuthProvider>
+        <SocketProvider>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            
+            <Route path="/dashboard" element={
+              <ProtectedRoute>
+                <Dashboard />
+              </ProtectedRoute>
+            } />
+            
+            <Route path="/document/:id" element={
+              <ProtectedRoute>
+                <DocumentEditor />
+              </ProtectedRoute>
+            } />
+            
+            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </SocketProvider>
+      </AuthProvider>
+    </Router>
   );
 }
 

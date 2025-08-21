@@ -84,16 +84,32 @@ documentSchema.index({ owner: 1, 'collaborators.user': 1 });
 documentSchema.index({ title: 'text', content: 'text' });
 
 // Method to check if user has access
+// Method to check if user has access
 documentSchema.methods.hasAccess = function(userId) {
+  // Convert both to strings for comparison
+  const userIdStr = userId.toString();
+  
   // Check if owner
-  if (this.owner.toString() === userId.toString()) {
-    return 'owner';
+  if (this.owner._id) {
+    // If owner is populated
+    if (this.owner._id.toString() === userIdStr) {
+      return 'owner';
+    }
+  } else {
+    // If owner is not populated
+    if (this.owner.toString() === userIdStr) {
+      return 'owner';
+    }
   }
   
   // Check if collaborator
-  const collaborator = this.collaborators.find(
-    c => c.user.toString() === userId.toString()
-  );
+  const collaborator = this.collaborators.find(c => {
+    if (c.user._id) {
+      return c.user._id.toString() === userIdStr;
+    } else {
+      return c.user.toString() === userIdStr;
+    }
+  });
   
   if (collaborator) {
     return collaborator.permission;

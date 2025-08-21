@@ -8,21 +8,28 @@ const activeConnections = new Map();
 const socketAuth = async (socket, next) => {
   try {
     const token = socket.handshake.auth.token;
+    console.log('Socket auth attempt with token:', token ? 'Token present' : 'No token');
+    
     if (!token) {
-      return next(new Error('Authentication error'));
+      return next(new Error('Authentication error - No token'));
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    console.log('Token decoded, userId:', decoded.userId);
+    
     const user = await User.findById(decoded.userId).select('-password');
     
     if (!user) {
+      console.log('User not found for ID:', decoded.userId);
       return next(new Error('User not found'));
     }
 
+    console.log('User authenticated:', user.username);
     socket.userId = user._id.toString();
     socket.user = user;
     next();
   } catch (err) {
+    console.error('Socket auth error:', err.message);
     next(new Error('Authentication error'));
   }
 };
@@ -32,7 +39,7 @@ const handleSocketConnection = (io) => {
   io.use(socketAuth);
 
   io.on('connection', (socket) => {
-    console.log(`User ${socket.user.username} connected`);
+    console.log(`User ${socket.user.username} connected (${socket.id})`);
     
     // Store user connection
     activeConnections.set(socket.id, {
@@ -44,6 +51,8 @@ const handleSocketConnection = (io) => {
     // Join a document room
     socket.on('join-document', async (documentId) => {
       try {
+        console.log(`${socket.user.username} joining document ${documentId}`);
+        
         // Leave previous room if any
         const currentConnection = activeConnections.get(socket.id);
         if (currentConnection.documentId) {
@@ -99,13 +108,15 @@ const handleSocketConnection = (io) => {
         const updatedDoc = await Document.findById(documentId)
           .populate('activeUsers.userId', 'username');
         
-        io.to(documentId).emit('active-users', {
-          users: updatedDoc.activeUsers.map(u => ({
-            userId: u.userId._id,
-            username: u.userId.username,
-            color: u.color
-          }))
-        });
+        if (updatedDoc && updatedDoc.activeUsers) {
+          io.to(documentId).emit('active-users', {
+            users: updatedDoc.activeUsers.map(u => ({
+              userId: u.userId._id,
+              username: u.userId.username,
+              color: u.color
+            }))
+          });
+        }
 
       } catch (error) {
         console.error('Error joining document:', error);
@@ -117,6 +128,7 @@ const handleSocketConnection = (io) => {
     socket.on('document-change', async (data) => {
       try {
         const { documentId, changes, content } = data;
+        console.log(`Document change from ${socket.user.username} for doc ${documentId}`);
         
         // Verify user has edit access
         const document = await Document.findById(documentId);
@@ -127,26 +139,8 @@ const handleSocketConnection = (io) => {
           return;
         }
 
-        // Update document
-        document.content = content;
-        document.lastModified = new Date();
-        document.lastModifiedBy = socket.userId;
-        document.version += 1;
-
-        // Add to history (keep last 20 versions)
-        document.history.push({
-          content: content,
-          modifiedBy: socket.userId,
-          version: document.version
-        });
-        
-        if (document.history.length > 20) {
-          document.history.shift();
-        }
-
-        await document.save();
-
-        // Broadcast changes to other users in the room
+        // Update document in memory (don't save to DB here, let the HTTP route handle that)
+        // Just broadcast to other users
         socket.to(documentId).emit('document-updated', {
           changes,
           content,
@@ -161,38 +155,9 @@ const handleSocketConnection = (io) => {
       }
     });
 
-    // Handle cursor position updates
-    socket.on('cursor-position', async (data) => {
-      const { documentId, position, selection } = data;
-      
-      // Update user's cursor position in database
-      await Document.updateOne(
-        { 
-          _id: documentId, 
-          'activeUsers.userId': socket.userId 
-        },
-        {
-          $set: {
-            'activeUsers.$.cursor': {
-              position,
-              selection
-            }
-          }
-        }
-      );
-
-      // Broadcast to others in the room
-      socket.to(documentId).emit('cursor-update', {
-        userId: socket.userId,
-        username: socket.user.username,
-        position,
-        selection
-      });
-    });
-
     // Handle disconnection
     socket.on('disconnect', async () => {
-      console.log(`User ${socket.user.username} disconnected`);
+      console.log(`User ${socket.user.username} disconnected (${socket.id})`);
       
       const connection = activeConnections.get(socket.id);
       if (connection && connection.documentId) {
@@ -208,13 +173,15 @@ const handleSocketConnection = (io) => {
         const document = await Document.findById(connection.documentId)
           .populate('activeUsers.userId', 'username');
         
-        socket.to(connection.documentId).emit('active-users', {
-          users: document.activeUsers.map(u => ({
-            userId: u.userId._id,
-            username: u.userId.username,
-            color: u.color
-          }))
-        });
+        if (document) {
+          socket.to(connection.documentId).emit('active-users', {
+            users: document.activeUsers.map(u => ({
+              userId: u.userId._id,
+              username: u.userId.username,
+              color: u.color
+            }))
+          });
+        }
       }
       
       activeConnections.delete(socket.id);
