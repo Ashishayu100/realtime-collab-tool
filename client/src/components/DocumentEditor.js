@@ -4,6 +4,7 @@ import ReactQuill from 'react-quill';
 import 'react-quill/dist/quill.snow.css';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
+import ShareModal from './ShareModal';
 import axios from 'axios';
 import './DocumentEditor.css';
 
@@ -20,16 +21,16 @@ function DocumentEditor() {
   const [activeUsers, setActiveUsers] = useState([]);
   const [isSaving, setIsSaving] = useState(false);
   const [access, setAccess] = useState(null);
+  const [showShareModal, setShowShareModal] = useState(false);
   
   const quillRef = useRef(null);
   const contentRef = useRef(content);
-  const isLocalChange = useRef(false);
+  const isLocalChange = useRef(true);
   const saveTimeoutRef = useRef(null);
 
   useEffect(() => {
     fetchDocument();
     
-    // Cleanup function to save on unmount
     return () => {
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current);
@@ -39,44 +40,59 @@ function DocumentEditor() {
 
   useEffect(() => {
     if (document && socket && isConnected) {
+      console.log('Setting up socket listeners for document:', id);
       joinDocument(id);
 
-      socket.on('document-updated', handleRemoteChange);
-      socket.on('active-users', handleActiveUsers);
-      socket.on('user-joined', handleUserJoined);
-      socket.on('user-left', handleUserLeft);
+      // Socket event listeners
+      const handleRemoteUpdate = (data) => {
+        console.log('Received remote update:', data);
+        if (data.userId !== user?.id) {
+          console.log('Applying remote changes');
+          isLocalChange.current = false;
+          setContent(data.content);
+          contentRef.current = data.content;
+        }
+      };
+
+      const handleActiveUsersUpdate = (data) => {
+        console.log('Active users update:', data);
+        setActiveUsers(data.users.filter(u => u.userId !== user?.id));
+      };
+
+      const handleUserJoinedDoc = (data) => {
+        console.log(`${data.username} joined the document`);
+      };
+
+      const handleUserLeftDoc = (data) => {
+        console.log(`${data.username} left the document`);
+      };
+
+      const handleDocumentLoaded = (data) => {
+        console.log('Document loaded via socket:', data);
+      };
+
+      socket.on('document-updated', handleRemoteUpdate);
+      socket.on('active-users', handleActiveUsersUpdate);
+      socket.on('user-joined', handleUserJoinedDoc);
+      socket.on('user-left', handleUserLeftDoc);
       socket.on('document-loaded', handleDocumentLoaded);
 
       return () => {
-        socket.off('document-updated');
-        socket.off('active-users');
-        socket.off('user-joined');
-        socket.off('user-left');
-        socket.off('document-loaded');
+        console.log('Cleaning up socket listeners');
+        socket.off('document-updated', handleRemoteUpdate);
+        socket.off('active-users', handleActiveUsersUpdate);
+        socket.off('user-joined', handleUserJoinedDoc);
+        socket.off('user-left', handleUserLeftDoc);
+        socket.off('document-loaded', handleDocumentLoaded);
       };
     }
-  }, [document, socket, isConnected]);
-
-  // Save on browser/tab close
-  useEffect(() => {
-    const handleBeforeUnload = (e) => {
-      if (contentRef.current !== document?.content) {
-        saveDocument(contentRef.current);
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    };
-
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [document]);
+  }, [document, socket, isConnected, id, user]);
 
   const fetchDocument = async () => {
     try {
       const token = localStorage.getItem('token');
       
       if (!token) {
-        console.error('No token found');
         navigate('/login');
         return;
       }
@@ -84,9 +100,7 @@ function DocumentEditor() {
       const response = await axios.get(
         `http://localhost:5000/api/documents/${id}`,
         {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
+          headers: { 'Authorization': `Bearer ${token}` }
         }
       );
       
@@ -100,99 +114,66 @@ function DocumentEditor() {
       console.error('Error fetching document:', error);
       if (error.response?.status === 403) {
         alert('You do not have permission to view this document');
-      } else if (error.response?.status === 401) {
-        alert('Your session has expired. Please login again.');
-        navigate('/login');
-      } else {
-        alert('Error loading document');
       }
       navigate('/dashboard');
     }
   };
 
-  const handleDocumentLoaded = (data) => {
-    console.log('Document loaded via socket:', data);
-  };
-
-  const handleRemoteChange = useCallback((data) => {
-    if (data.userId !== user?.id) {
-      isLocalChange.current = false;
-      setContent(data.content);
-      contentRef.current = data.content;
-    }
-  }, [user]);
-
-  const handleActiveUsers = (data) => {
-    setActiveUsers(data.users.filter(u => u.userId !== user?.id));
-  };
-
-  const handleUserJoined = (data) => {
-    console.log(`${data.username} joined the document`);
-  };
-
-  const handleUserLeft = (data) => {
-    console.log(`${data.username} left the document`);
-  };
-
   const handleContentChange = (newContent, delta, source, editor) => {
+    console.log('Content change:', { source, isLocal: source === 'user' });
+    
     if (source === 'user') {
-      console.log('Content changed by user');
       isLocalChange.current = true;
       setContent(newContent);
       contentRef.current = newContent;
       
       // Send changes to server via socket
       if (socket && isConnected) {
+        console.log('Sending document change via socket');
         sendDocumentChange(id, delta, newContent);
       }
       
-      // Clear existing timeout
+      // Auto-save
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current);
       }
       
-      // Auto-save after 2 seconds of no changes
       saveTimeoutRef.current = setTimeout(() => {
-        console.log('Auto-saving document...');
         saveDocument(newContent);
       }, 2000);
+    } else if (!isLocalChange.current) {
+      // This is a remote change, just update the content
+      setContent(newContent);
+      contentRef.current = newContent;
+    }
+    
+    // Reset the flag
+    if (source !== 'user') {
+      isLocalChange.current = true;
     }
   };
 
   const saveDocument = async (currentContent = content) => {
-    if (access !== 'owner' && access !== 'editor') {
-      console.log('No permission to save');
-      return;
-    }
+    if (access !== 'owner' && access !== 'editor') return;
     
     setIsSaving(true);
-    console.log('Saving document...');
+    console.log('Saving document to database');
     
     try {
       const token = localStorage.getItem('token');
-      
-      const response = await axios.put(
+      await axios.put(
         `http://localhost:5000/api/documents/${id}`,
         {
           title,
           content: currentContent
         },
         {
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': 'application/json'
-          }
+          headers: { 'Authorization': `Bearer ${token}` }
         }
       );
-      
-      console.log('Document saved successfully');
       contentRef.current = currentContent;
     } catch (error) {
       console.error('Error saving document:', error);
-      // Don't show alert for every save failure
-      if (error.response?.status === 403) {
-        console.log('No permission to save');
-      }
     } finally {
       setIsSaving(false);
     }
@@ -200,24 +181,18 @@ function DocumentEditor() {
 
   const handleTitleChange = (e) => {
     setTitle(e.target.value);
-    
-    // Clear existing timeout
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
     }
-    
     saveTimeoutRef.current = setTimeout(() => saveDocument(contentRef.current), 1000);
   };
 
   const handleBackClick = async () => {
-    // Clear any pending save timeout
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
     }
     
-    // Save document before leaving if there are unsaved changes
     if ((access === 'owner' || access === 'editor') && contentRef.current !== document?.content) {
-      console.log('Saving before leaving...');
       await saveDocument(contentRef.current);
     }
     
@@ -257,18 +232,29 @@ function DocumentEditor() {
         />
         
         <div className="editor-info">
+          {access === 'owner' && (
+            <button 
+              onClick={() => setShowShareModal(true)} 
+              className="share-btn"
+            >
+              🔗 Share
+            </button>
+          )}
           {isSaving && <span className="saving">Saving...</span>}
           <span className="access-badge">{access}</span>
           {activeUsers.length > 0 && (
             <div className="active-users">
               <span>Active: </span>
-              {activeUsers.map(user => (
-                <span key={user.userId} className="user-pill" style={{background: user.color}}>
-                  {user.username}
+              {activeUsers.map((u, index) => (
+                <span key={index} className="user-pill" style={{background: u.color}}>
+                  {u.username}
                 </span>
               ))}
             </div>
           )}
+          <span className="connection-status">
+            {isConnected ? '🟢' : '🔴'} {isConnected ? 'Connected' : 'Disconnected'}
+          </span>
         </div>
       </div>
 
@@ -283,6 +269,13 @@ function DocumentEditor() {
           placeholder="Start typing..."
         />
       </div>
+
+      {showShareModal && (
+        <ShareModal 
+          documentId={id} 
+          onClose={() => setShowShareModal(false)} 
+        />
+      )}
     </div>
   );
 }

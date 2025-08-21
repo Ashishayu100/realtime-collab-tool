@@ -11,10 +11,7 @@ router.get('/', protect, async (req, res) => {
     const userId = req.user._id;
 
     const documents = await Document.find({
-      $or: [
-        { owner: userId },
-        { 'collaborators.user': userId }
-      ]
+      $or: [{ owner: userId }, { 'collaborators.user': userId }]
     })
       .populate('owner', 'username email')
       .populate('collaborators.user', 'username email')
@@ -75,7 +72,6 @@ router.get('/:id', protect, async (req, res) => {
     console.log('Document owner username:', document.owner.username);
     console.log('Checking access...');
 
-    // Check access
     const access = document.hasAccess(req.user._id);
     console.log('Access result:', access);
 
@@ -108,7 +104,6 @@ router.put('/:id', protect, async (req, res) => {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    // Check access
     const access = document.hasAccess(req.user._id);
     console.log('User access level:', access);
 
@@ -150,7 +145,6 @@ router.delete('/:id', protect, async (req, res) => {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    // Only owner can delete
     if (document.owner.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Only owner can delete document' });
     }
@@ -176,12 +170,10 @@ router.post('/:id/collaborators', protect, async (req, res) => {
       return res.status(404).json({ message: 'Document not found' });
     }
 
-    // Only owner can add collaborators
     if (document.owner.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Only owner can add collaborators' });
     }
 
-    // Find user by email
     const User = require('../models/User');
     const collaborator = await User.findOne({ email });
 
@@ -189,13 +181,106 @@ router.post('/:id/collaborators', protect, async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    // Add collaborator
     await document.addCollaborator(collaborator._id, permission);
+    document.lastModified = Date.now();
+    document.lastModifiedBy = req.user._id;
+    await document.save();
+
     await document.populate('collaborators.user', 'username email');
 
     res.json(document);
   } catch (error) {
     console.error('Error adding collaborator:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+//
+// === New Routes per Step 3 ===
+//
+
+// @route   DELETE /api/documents/:id/collaborators/:userId
+// @desc    Remove collaborator from document
+// @access  Private (Owner only)
+router.delete('/:id/collaborators/:userId', protect, async (req, res) => {
+  try {
+    const document = await Document.findById(req.params.id);
+
+    if (!document) {
+      return res.status(404).json({ message: 'Document not found' });
+    }
+
+    // Only owner can remove collaborators
+    if (document.owner.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Only owner can remove collaborators' });
+    }
+
+    // Remove collaborator (noop if not present)
+    const before = document.collaborators.length;
+    document.collaborators = document.collaborators.filter(
+      (c) => c.user.toString() !== req.params.userId
+    );
+
+    if (document.collaborators.length === before) {
+      return res.status(404).json({ message: 'Collaborator not found' });
+    }
+
+    document.lastModified = Date.now();
+    document.lastModifiedBy = req.user._id;
+
+    await document.save();
+    await document.populate('collaborators.user', 'username email');
+
+    res.json({ message: 'Collaborator removed', document });
+  } catch (error) {
+    console.error('Error removing collaborator:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// @route   PUT /api/documents/:id/collaborators/:userId
+// @desc    Update collaborator permission
+// @access  Private (Owner only)
+router.put('/:id/collaborators/:userId', protect, async (req, res) => {
+  try {
+    const { permission } = req.body;
+
+    // Optional: basic validation
+    const allowed = ['viewer', 'editor'];
+    if (permission && !allowed.includes(permission)) {
+      return res.status(400).json({ message: 'Invalid permission' });
+    }
+
+    const document = await Document.findById(req.params.id);
+
+    if (!document) {
+      return res.status(404).json({ message: 'Document not found' });
+    }
+
+    // Only owner can update permissions
+    if (document.owner.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Only owner can update permissions' });
+    }
+
+    // Find and update collaborator
+    const collaborator = document.collaborators.find(
+      (c) => c.user.toString() === req.params.userId
+    );
+
+    if (!collaborator) {
+      return res.status(404).json({ message: 'Collaborator not found' });
+    }
+
+    collaborator.permission = permission;
+    document.lastModified = Date.now();
+    document.lastModifiedBy = req.user._id;
+
+    await document.save();
+    await document.populate('collaborators.user', 'username email');
+
+    res.json({ message: 'Permission updated', document });
+  } catch (error) {
+    console.error('Error updating collaborator permission:', error);
     res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
