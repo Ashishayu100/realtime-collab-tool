@@ -93,38 +93,56 @@ router.get('/:id', protect, async (req, res) => {
 router.put('/:id', protect, async (req, res) => {
   try {
     const { title, content } = req.body;
-
     console.log('Saving document:', req.params.id);
-    console.log('User:', req.user?.username || req.user?._id?.toString?.() || 'unknown');
-    console.log('Content length:', typeof content === 'string' ? content.length : (content ? JSON.stringify(content).length : 0));
-
+    console.log('User:', req.user.username);
+    console.log('Content length:', content ? content.length : 0);
+    
     const document = await Document.findById(req.params.id);
-
+    
     if (!document) {
       return res.status(404).json({ message: 'Document not found' });
     }
 
+    // Check access
     const access = document.hasAccess(req.user._id);
     console.log('User access level:', access);
-
+    
     if (access !== 'owner' && access !== 'editor') {
       return res.status(403).json({ message: 'No edit permission' });
     }
 
-    if (typeof title !== 'undefined') {
-      document.title = title || document.title;
-    }
-    if (typeof content !== 'undefined') {
-      document.content = content;
+    // IMPORTANT: Save current version to history before updating
+    // Only save to history if content actually changed
+    if (document.content !== content && document.content !== '') {
+      console.log('Saving version to history');
+      
+      // Create history entry
+      const historyEntry = {
+        content: document.content, // Save the OLD content
+        modifiedBy: document.lastModifiedBy || req.user._id,
+        version: document.version,
+        modifiedAt: document.lastModified || new Date()
+      };
+      
+      // Add to history array
+      document.history.push(historyEntry);
+      
+      // Keep only last 20 versions
+      if (document.history.length > 20) {
+        document.history = document.history.slice(-20);
+      }
     }
 
+    // Now update with new content
+    document.title = title || document.title;
+    document.content = content !== undefined ? content : document.content;
     document.lastModified = Date.now();
     document.lastModifiedBy = req.user._id;
-    document.version = (document.version || 0) + 1;
+    document.version += 1;
 
     await document.save();
-    console.log('Document saved successfully');
-
+    console.log('Document saved successfully with version:', document.version);
+    
     await document.populate('owner', 'username email');
 
     res.json(document);
@@ -284,5 +302,84 @@ router.put('/:id/collaborators/:userId', protect, async (req, res) => {
     res.status(500).json({ message: 'Server error', error: error.message });
   }
 });
+// @route   GET /api/documents/:id/history
+// @desc    Get document version history
+// @access  Private
+router.get('/:id/history', protect, async (req, res) => {
+  try {
+    const document = await Document.findById(req.params.id)
+      .populate('history.modifiedBy', 'username email')
+      .select('history');
+    
+    if (!document) {
+      return res.status(404).json({ message: 'Document not found' });
+    }
 
+    // Check access
+    const fullDoc = await Document.findById(req.params.id);
+    const access = fullDoc.hasAccess(req.user._id);
+    
+    if (!access) {
+      return res.status(403).json({ message: 'Access denied' });
+    }
+
+    // Sort history by version number descending
+    const sortedHistory = document.history.sort((a, b) => b.version - a.version);
+    
+    res.json({ history: sortedHistory });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// @route   POST /api/documents/:id/restore
+// @desc    Restore a previous version
+// @access  Private (Owner/Editor only)
+router.post('/:id/restore', protect, async (req, res) => {
+  try {
+    const { content, versionId } = req.body;
+    
+    const document = await Document.findById(req.params.id);
+    
+    if (!document) {
+      return res.status(404).json({ message: 'Document not found' });
+    }
+
+    // Check access
+    const access = document.hasAccess(req.user._id);
+    if (access !== 'owner' && access !== 'editor') {
+      return res.status(403).json({ message: 'No edit permission' });
+    }
+
+    // Save current version to history before restoring
+    document.history.push({
+      content: document.content,
+      modifiedBy: req.user._id,
+      version: document.version,
+      modifiedAt: new Date()
+    });
+
+    // Restore the selected version
+    document.content = content;
+    document.lastModified = Date.now();
+    document.lastModifiedBy = req.user._id;
+    document.version += 1;
+
+    // Keep only last 50 versions
+    if (document.history.length > 50) {
+      document.history = document.history.slice(-50);
+    }
+
+    await document.save();
+
+    res.json({ 
+      message: 'Version restored successfully',
+      document 
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: 'Server error' });
+  }
+});
 module.exports = router;
